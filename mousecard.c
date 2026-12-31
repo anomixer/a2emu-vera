@@ -236,6 +236,8 @@ static struct {
 	unsigned vbl_last;
 	uint8_t  mode;
 	uint8_t  intstate;
+	uint8_t  moved_event;
+	uint8_t  button_event;
 	int      curx, cury;
 	int      lastx, lasty;
 	int      button0, button1;
@@ -548,12 +550,22 @@ int mouse_on(void) {
 void mouse_tick(unsigned ticks) {
 	if (!g_mouse_slot) return;
 	if (have_rom) {
-		if (!(mcu.mode & MOUSE_MODE_VBL_IRQ)) return;
+		/* The card samples motion at the vertical blank (as Apple2TS does);
+		 * asserting it immediately from the host event can arrive while
+		 * ProDOS/ROM IRQ restore code is running. */
 		if (!mcu.vbl_last) { mcu.vbl_last = ticks; return; }
 		if (ticks - mcu.vbl_last < mcu.vbl_cycles) return;
 		mcu.vbl_last += mcu.vbl_cycles;
 		if (ticks - mcu.vbl_last >= mcu.vbl_cycles) mcu.vbl_last = ticks;    /* the clock jumped: do not catch up */
-		mcu.intstate |= STATUS_IRQ_VBL;
+		if (mcu.mode & MOUSE_MODE_VBL_IRQ) mcu.intstate |= STATUS_IRQ_VBL;
+		if ((mcu.mode & MOUSE_MODE_MOVED_IRQ) == MOUSE_MODE_MOVED_IRQ && mcu.moved_event) {
+			mcu.intstate |= STATUS_IRQ_MOVEMENT;
+			mcu.moved_event = 0;
+		}
+		if ((mcu.mode & MOUSE_MODE_BUTTON_IRQ) == MOUSE_MODE_BUTTON_IRQ && mcu.button_event) {
+			mcu.intstate |= STATUS_IRQ_BUTTON;
+			mcu.button_event = 0;
+		}
 		return;
 	}
 	s_ticks_now = ticks;
@@ -586,7 +598,7 @@ void mouse_move_rel(int dx, int dy) {
 	mcu.cury = (int)(ny < mcu.miny ? mcu.miny : ny > mcu.maxy ? mcu.maxy : ny);
 	if (mcu.curx != oldx || mcu.cury != oldy) {
 		mcu.intstate |= STATUS_MOVED;
-		if ((mcu.mode & MOUSE_MODE_MOVED_IRQ) == MOUSE_MODE_MOVED_IRQ) mcu.intstate |= STATUS_IRQ_MOVEMENT;
+		mcu.moved_event = 1;
 	}
 }
 
@@ -607,7 +619,7 @@ void mouse_move_abs(int x, int y, int w, int h) {
 	if (nx == mcu.curx && ny == mcu.cury) return;
 	mcu.curx = nx; mcu.cury = ny;
 	mcu.intstate |= STATUS_MOVED;
-	if ((mcu.mode & MOUSE_MODE_MOVED_IRQ) == MOUSE_MODE_MOVED_IRQ) mcu.intstate |= STATUS_IRQ_MOVEMENT;
+	mcu.moved_event = 1;
 }
 
 void mouse_button(int d) {
@@ -622,5 +634,5 @@ void mouse_button(int d) {
 	d = d ? 1 : 0;
 	if (d == mcu.button0) return;
 	mcu.button0 = d;
-	if ((mcu.mode & MOUSE_MODE_BUTTON_IRQ) == MOUSE_MODE_BUTTON_IRQ) mcu.intstate |= STATUS_IRQ_BUTTON;
+	mcu.button_event = d;
 }
