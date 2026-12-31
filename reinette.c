@@ -45,6 +45,7 @@
 #include "veracore.h"
 #include "a2core.h"
 #include "mousecard.h"
+#include "mockingboard.h"
 #include "ym2151.h"
 
 
@@ -127,6 +128,7 @@ static void wav_close(void) {
 
 static void vera_audio_out(int16_t *buf, int n) {
 	ym_mix(buf, n, 48828.125);                                /* + the YM2151 (E14); 25 MHz / 512 exactly */
+	mockingboard_mix(buf, n, 48828.125);                      /* + installed Mockingboard AY-3-8913 card(s) */
 	if (wav_out && !muted) {                                   /* A2_WAV (little-endian host) */
 		fwrite(buf, 4, (size_t)n, wav_out);
 		wav_n += (uint32_t)n;
@@ -232,6 +234,7 @@ static int parse_options(int argc, char *argv[]) {
 		{ "--xmem",          "A2_XMEM",          1, "RAM card: KB[,slot] (slot default 5)" },
 		{ "--snesmax",       "A2_SNESMAX",       1, "SNES MAX card slot" },
 		{ "--mouse",         "A2_MOUSE",         1, "AppleMouse II card slot 1-7 (a click in the VERA window captures the pointer, Alt+M gives it back)" },
+		{ "--mockingboard",  "A2_MOCKINGBOARD",  1, "Mockingboard slot(s): 4 or 4,5 (up to two cards, each with two AY-3-8913s)" },
 		{ "--mouse-rom",     "A2_MOUSE_ROM",     1, "Apple Mouse card EPROM (2048 bytes, 342-0270); default: a 342-0270 file in rom/, else the built-in firmware stub" },
 		{ "--warp",          "A2_WARP",          0, "start in warp" },
 		{ "--fps",           "A2_FPS",           0, "print the emulated clock and frame rate" },

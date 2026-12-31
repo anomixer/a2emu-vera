@@ -21,6 +21,7 @@
 #include <string.h>
 #include "veracore.h"
 #include "a2run_audio.h"
+#include "mockingboard.h"
 #include "ym2151.h"
 
 #define WAV_RATE      48828
@@ -96,6 +97,7 @@ void a2audio_frame(long frame) {
 		int n;
 		while ((n = vc_audio_take(buf, 1024)) > 0) {   /* what VERA time has produced */
 			ym_mix(buf, n, 48828.125);                   /* + the YM2151 (E14), to this cycle (25 MHz / 512) */
+			mockingboard_mix(buf, n, 48828.125);         /* + installed Mockingboard AY-3-8913 card(s) */
 			uint8_t out[4 * 1024];
 			for (int i = 0; i < 2 * n; i++) le16(out + 2 * i, (uint16_t)buf[i]);
 			fwrite(out, 1, 4 * (size_t)n, wav_f);

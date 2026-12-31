@@ -39,6 +39,7 @@
 #include "veracore.h"
 #include "a2core.h"
 #include "mousecard.h"                    /* the AppleMouse II card (--mouse) */
+#include "mockingboard.h"                   /* Mockingboard / dual Mockingboard */
 #include "rbla2/a2_slinky.h"                 /* VERA Module RBL-A2: copies of its firmware */
 #include "rbla2/prodos_format.h"
 #include "rbla2/slinky_rom.h"
@@ -126,6 +127,8 @@ void cpu_vera_step(void) {
 		puce6502Exec(1);
 		if (vera_sync() && g_vera_irq) puce6502IRQ();
 		if (g_mouse_slot) { mouse_tick(ticks); if (mouse_irq()) puce6502IRQ(); }   /* the AppleMouse card's /IRQ */
+		mockingboard_tick(ticks);
+		if (mockingboard_irq()) puce6502IRQ();
 	} while (!cvs_step1 && ticks - start < 32);
 }
 
@@ -181,6 +184,9 @@ void vera_bus_init(void)
           else fprintf(stderr, "a2emu: unknown A2_VERA_RENDERER=%s (exact, fast, auto)\n", e); } }
     { const char *e = vc_getenv("SDCARD", "A2_SDCARD");                          // SD card on the VERA's SPI
       if (e && *e && !sdcard_attach(e)) fprintf(stderr, "a2emu: cannot use SD card image %s\n", e); }
+    { const char *e = getenv("A2_MOCKINGBOARD");                                 // slots 1-7, comma separated ("4" or "4,5")
+      if (e && *e && mockingboard_configure(e) == 0)
+          fprintf(stderr, "a2emu: bad A2_MOCKINGBOARD slots %s (use 1-7, e.g. 4 or 4,5)\n", e); }
     { const char *e = getenv("A2_YM");                                           // E14: the A2VERA's YM2151,
       ym_init(e ? atoi(e) : a2_ym_default()); }
     if (g_vera.framebuffer == NULL) {
@@ -566,6 +572,9 @@ void vera_slot_check(void) {
 	if (g_vera_card == VERA_CARD_RBL && g_xmem_slot && 0xC000 + g_xmem_slot * 0x100 == g_vera_base)
 		fprintf(stderr, "a2emu: warning: the RBL-A2 holds its own RAM disk in slot %d, --xmem there is unreachable\n",
 		        g_xmem_slot);
+	if (mockingboard_has_slot((int)((g_vera_base >> 8) & 7)))
+		fprintf(stderr, "a2emu: warning: a Mockingboard shares the VERA slot %d; VERA accesses win there\n",
+		        (int)((g_vera_base >> 8) & 7));
 }
 
 /* main RAM as the cards' firmware sees it: the screen holes are in the main bank, which the IIe's RAMRD / RAMWRT / 80STORE do
@@ -585,6 +594,7 @@ static const char *slot_owner(int s, int for_mouse) {
 	if (s == 7 && g_hd_present) return "the hard disk";
 	if (s == g_xmem_slot) return "the RAM card (--xmem)";
 	if (s == g_snesmax_slot) return "the SNES MAX card";
+	if (mockingboard_has_slot(s)) return "the Mockingboard";
 	if (s == g_dbg_slot) return "the debug card";
 	if (s == 3 && g_iie && for_mouse) return "the 80-column firmware of the IIe";
 	return NULL;
@@ -1570,6 +1580,8 @@ static uint8_t readMemSlow_impl(uint16_t address) {
 	if (g_vera_enabled && g_ym_enabled &&
 	    (address & 0xFFFE) == 0xC080 + ((g_vera_base >> 4) & 0x70))
 		return ym_read(address & 1);                                                 // A2VERA YM2151 at /DEVICE SELECT ($C0n0/$C0n1, E14)
+	if (mockingboard_addr_owned(address))
+		return mockingboard_read_address(address);                                    // Mockingboard 6522/AY registers
 
 	if (g_iie && address >= 0xC100 && address < 0xD000 &&                        // IIe internal ROM
 	    (address >= 0xC800 || INTCXROM || ((address & 0xFF00) == 0xC300 && !SLOTC3ROM)))
@@ -1628,6 +1640,10 @@ void writeMemSlow(uint16_t address, uint8_t value) {
 		ym_write(address & 1, value);                                                // A2VERA YM2151 at /DEVICE SELECT ($C0n0/$C0n1, E14)
 		return;
 	}
+	if (mockingboard_addr_owned(address)) {
+		mockingboard_write_address(address, value);
+		return;
+	}
 	if (g_iie && INTCXROM && address >= 0xC100 && address < 0xC800) return;      // slot I/O-select inhibited
 
 	if (LCWR && (address >= ROMSTART)) {
@@ -1668,6 +1684,7 @@ void a2_reset(void) {
 	}
 	if (g_vera_card == VERA_CARD_RBL) slinky_reset(&g_rbl);       /* RBL-A2: registers cleared, ROM at $Cn00 */
 	if (g_mouse_slot) mouse_reset();                              /* AppleMouse II: mouse off, no interrupt */
+	mockingboard_reset(ticks);                                    /* 6522s/AYs cleared, timers dormant */
 	fetchSyncAll();
 	puce6502RST();
 }
