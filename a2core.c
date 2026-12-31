@@ -97,6 +97,14 @@ static int cvs_step1 = -1;               /* A2_STEP1=1: one instruction per step
 /* Bring the VERA up to the CPU's current cycle; returns its IRQ line.  Called after
    every chunk AND before every VERA register access, so a register read sees the
    VERA (scanline, ISR, SPI busy, ...) as of that instruction, not of the chunk. */
+/* After restoring an R6S2 (.sav base + VERA tail) snapshot, `ticks` moves
+ * backwards to the saved cycle; re-anchor VERA's time base so the next
+ * vera_sync() does not see a wrap-sized delta and skip/garble VERA time. */
+void a2_vera_resync(void) {
+	cvs_last = ticks;
+	cvs_carry = 0;
+}
+
 static int vera_sync(void) {
 	if (!cvs_init) { cvs_last = ticks; cvs_init = 1; }
 	unsigned int d = ticks - cvs_last; cvs_last = ticks;      /* wrap-safe */
@@ -1446,6 +1454,7 @@ static int      nsc_written;
 
 static const uint8_t nsc_pattern[8] = { 0xC5, 0x3A, 0xA3, 0x5C, 0xC5, 0x3A, 0xA3, 0x5C };
 
+void a2_nsc_resync(void) { nsc_last = ticks; }
 static void nsc_update(void) {
 	nsc_cyc += (unsigned)(ticks - nsc_last);    /* wrap-safe while called within ~70 min */
 	nsc_last = ticks;

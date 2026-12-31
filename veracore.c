@@ -1894,6 +1894,7 @@ calculate_line_col_index(uint8_t spr_zindex, uint8_t spr_col_index, uint8_t l1_c
 }
 
 static void render_line_inner(uint16_t y, float scan_pos_x);
+static bool vc_line_reset_requested;
 
 static void
 render_line(uint16_t y, float scan_pos_x)
@@ -1919,7 +1920,18 @@ render_line_inner(uint16_t y, float scan_pos_x)
     static uint16_t s_pos_x_p;
     static uint32_t eff_y_fp;
     static uint32_t eff_x_fp;
+    static bool vstarted;
     static uint8_t col_line[SCREEN_WIDTH];
+
+    if (vc_line_reset_requested) {
+        vc_line_reset_requested = false;
+        y_prev = 0xffff;
+        s_pos_x_p = 0;
+        eff_y_fp = 0;
+        eff_x_fp = 0;
+        vstarted = false;
+        memset(col_line, 0, sizeof col_line);
+    }
 
     uint8_t dc_video = (reg_composer[0] & ~3) | out_mode_of(reg_composer[0]);
     uint16_t vstart = reg_composer[6] << 1;
@@ -1949,7 +1961,6 @@ render_line_inner(uint16_t y, float scan_pos_x)
             /* composer.v: the scaled counter restarts at 0 on the first line >= VSTART
                of the frame and steps on line y only if line y-1 was inside
                VSTART..VSTOP (registers as sampled at the start of y-1) */
-            static bool vstarted;
             uint16_t vs1 = prev_reg_composer[1][6] << 1, ve1 = prev_reg_composer[1][7] << 1;
             if (y == 0)
                 vstarted = false;
@@ -2935,4 +2946,211 @@ int vc_dump_state(const char *path)
           && fwrite(reg_layer, 1, sizeof reg_layer, f) == sizeof reg_layer
           && fwrite(sprite_data, 1, sizeof sprite_data, f) == sizeof sprite_data;
     return fclose(f) == 0 && ok;
+}
+
+/* ---- appended web snapshot (full VERA live state, not just x16emu dump) ---- */
+static const uint8_t VC_SNAP_MAGIC[8] = { 'V','E','R','A','S','N','P','1' };
+
+typedef struct {
+    uint32_t io_addr[2];
+    uint8_t  io_rddata[2], io_inc[2], io_addrsel, io_dcsel;
+    uint8_t  ien, isr;
+    uint16_t irq_line;
+
+    uint8_t  fx_addr1_mode;
+    uint32_t fx_x_pixel_increment, fx_y_pixel_increment;
+    uint32_t fx_x_pixel_position, fx_y_pixel_position;
+    uint16_t fx_poly_fill_length;
+    uint32_t fx_affine_tile_base, fx_affine_map_base;
+    uint8_t  fx_affine_map_size;
+    uint8_t  fx_4bit_mode, fx_16bit_hop, fx_cache_byte_cycling, fx_cache_fill;
+    uint8_t  fx_cache_write, fx_trans_writes, fx_2bit_poly, fx_2bit_poking;
+    uint8_t  fx_cache_increment_mode, fx_cache_nibble_index, fx_cache_byte_index;
+    uint8_t  fx_multiplier, fx_subtract, fx_affine_clip, fx_16bit_hop_align;
+    uint8_t  fx_nibble_bit[2], fx_nibble_incr[2], fx_cache[4];
+    int32_t  fx_mult_accumulator;
+
+    float    vga_scan_pos_x;
+    uint16_t vga_scan_pos_y;
+    float    ntsc_half_cnt;
+    uint16_t ntsc_scan_pos_y, ntsc_y_counter, ntsc_y_counter_prev;
+    uint8_t  ntsc_field;
+
+    uint16_t psg_noise_state;
+    uint32_t pcm_fifo_wridx, pcm_fifo_rdidx, pcm_fifo_cnt;
+    uint8_t  pcm_ctrl, pcm_rate, pcm_rate_reg, pcm_loop, pcm_phase;
+    int16_t  pcm_cur_l, pcm_cur_r;
+    uint32_t audio_clk;
+
+    uint8_t  spi_select, spi_slow, spi_autotx, spi_tx, spi_rx;
+    uint8_t  spi_miso_byte, spi_bitcnt, spi_div, spi_clk;
+    double   vera_clk_carry;
+    uint64_t vera_clk_now;
+    float    vc_speed_carry;
+} vc_snapshot_scalars_t;
+
+static int vc_snapshot_write(FILE *f, const void *p, size_t n)
+{
+	return p && fwrite(p, 1, n, f) == n;
+}
+static int vc_snapshot_read(FILE *f, void *p, size_t n)
+{
+	return p && fread(p, 1, n, f) == n;
+}
+
+int vc_save_snapshot(const char *path)
+{
+	FILE *f = fopen(path, "ab");
+	if (!f) return -1;
+	vc_snapshot_scalars_t s;
+	memset(&s, 0, sizeof s);
+	s.io_addr[0] = io_addr[0]; s.io_addr[1] = io_addr[1];
+	s.io_rddata[0] = io_rddata[0]; s.io_rddata[1] = io_rddata[1];
+	s.io_inc[0] = io_inc[0]; s.io_inc[1] = io_inc[1];
+	s.io_addrsel = io_addrsel; s.io_dcsel = io_dcsel;
+	s.ien = ien; s.isr = isr; s.irq_line = irq_line;
+
+	s.fx_addr1_mode = fx_addr1_mode;
+	s.fx_x_pixel_increment = fx_x_pixel_increment;
+	s.fx_y_pixel_increment = fx_y_pixel_increment;
+	s.fx_x_pixel_position = fx_x_pixel_position;
+	s.fx_y_pixel_position = fx_y_pixel_position;
+	s.fx_poly_fill_length = fx_poly_fill_length;
+	s.fx_affine_tile_base = fx_affine_tile_base;
+	s.fx_affine_map_base = fx_affine_map_base;
+	s.fx_affine_map_size = fx_affine_map_size;
+	s.fx_4bit_mode = fx_4bit_mode; s.fx_16bit_hop = fx_16bit_hop;
+	s.fx_cache_byte_cycling = fx_cache_byte_cycling; s.fx_cache_fill = fx_cache_fill;
+	s.fx_cache_write = fx_cache_write; s.fx_trans_writes = fx_trans_writes;
+	s.fx_2bit_poly = fx_2bit_poly; s.fx_2bit_poking = fx_2bit_poking;
+	s.fx_cache_increment_mode = fx_cache_increment_mode;
+	s.fx_cache_nibble_index = fx_cache_nibble_index;
+	s.fx_cache_byte_index = fx_cache_byte_index;
+	s.fx_multiplier = fx_multiplier; s.fx_subtract = fx_subtract;
+	s.fx_affine_clip = fx_affine_clip; s.fx_16bit_hop_align = fx_16bit_hop_align;
+	s.fx_nibble_bit[0] = fx_nibble_bit[0]; s.fx_nibble_bit[1] = fx_nibble_bit[1];
+	s.fx_nibble_incr[0] = fx_nibble_incr[0]; s.fx_nibble_incr[1] = fx_nibble_incr[1];
+	memcpy(s.fx_cache, fx_cache, sizeof s.fx_cache);
+	s.fx_mult_accumulator = fx_mult_accumulator;
+
+	s.vga_scan_pos_x = vga_scan_pos_x; s.vga_scan_pos_y = vga_scan_pos_y;
+	s.ntsc_half_cnt = ntsc_half_cnt; s.ntsc_scan_pos_y = ntsc_scan_pos_y;
+	s.ntsc_y_counter = ntsc_y_counter; s.ntsc_y_counter_prev = ntsc_y_counter_prev;
+	s.ntsc_field = ntsc_field;
+
+	s.psg_noise_state = psg_noise_state;
+	s.pcm_fifo_wridx = pcm_fifo_wridx; s.pcm_fifo_rdidx = pcm_fifo_rdidx;
+	s.pcm_fifo_cnt = pcm_fifo_cnt;
+	s.pcm_ctrl = pcm_ctrl; s.pcm_rate = pcm_rate; s.pcm_rate_reg = pcm_rate_reg;
+	s.pcm_loop = pcm_loop; s.pcm_phase = pcm_phase;
+	s.pcm_cur_l = pcm_cur_l; s.pcm_cur_r = pcm_cur_r;
+	s.audio_clk = audio_clk;
+
+	s.spi_select = spi_select; s.spi_slow = spi_slow; s.spi_autotx = spi_autotx;
+	s.spi_tx = spi_tx; s.spi_rx = spi_rx; s.spi_miso_byte = spi_miso_byte;
+	s.spi_bitcnt = spi_bitcnt; s.spi_div = spi_div; s.spi_clk = spi_clk;
+	s.vera_clk_carry = vera_clk_carry; s.vera_clk_now = vera_clk_now;
+	s.vc_speed_carry = vc_speed_carry;
+
+	int ok = 1;
+	ok &= vc_snapshot_write(f, VC_SNAP_MAGIC, sizeof VC_SNAP_MAGIC);
+	ok &= vc_snapshot_write(f, video_ram, sizeof video_ram);
+	ok &= vc_snapshot_write(f, palette, sizeof palette);
+	ok &= vc_snapshot_write(f, sprite_data, sizeof sprite_data);
+	ok &= vc_snapshot_write(f, reg_layer, sizeof reg_layer);
+	ok &= vc_snapshot_write(f, reg_composer, sizeof reg_composer);
+	ok &= vc_snapshot_write(f, psg_channels, sizeof psg_channels);
+	ok &= vc_snapshot_write(f, pcm_fifo, sizeof pcm_fifo);
+	ok &= vc_snapshot_write(f, &s, sizeof s);
+	int frc = fclose(f);
+	return (ok && frc == 0) ? 0 : -1;
+}
+
+int vc_load_snapshot_from(const char *path, long offset)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) return -1;
+	uint8_t magic[sizeof VC_SNAP_MAGIC];
+	if (fseek(f, offset, SEEK_SET) != 0 || !vc_snapshot_read(f, magic, sizeof magic) ||
+	    memcmp(magic, VC_SNAP_MAGIC, sizeof magic) != 0) {
+		fclose(f);
+		return 0;                       /* old R6S1 snapshot with no VERA extension */
+	}
+	vc_snapshot_scalars_t s;
+	int ok = 1;
+	ok &= vc_snapshot_read(f, video_ram, sizeof video_ram);
+	ok &= vc_snapshot_read(f, palette, sizeof palette);
+	ok &= vc_snapshot_read(f, sprite_data, sizeof sprite_data);
+	ok &= vc_snapshot_read(f, reg_layer, sizeof reg_layer);
+	ok &= vc_snapshot_read(f, reg_composer, sizeof reg_composer);
+	ok &= vc_snapshot_read(f, psg_channels, sizeof psg_channels);
+	ok &= vc_snapshot_read(f, pcm_fifo, sizeof pcm_fifo);
+	ok &= vc_snapshot_read(f, &s, sizeof s);
+	fclose(f);
+	if (!ok) return -1;
+
+	io_addr[0] = s.io_addr[0]; io_addr[1] = s.io_addr[1];
+	io_rddata[0] = s.io_rddata[0]; io_rddata[1] = s.io_rddata[1];
+	io_inc[0] = s.io_inc[0]; io_inc[1] = s.io_inc[1];
+	io_addrsel = s.io_addrsel; io_dcsel = s.io_dcsel;
+	ien = s.ien; isr = s.isr; irq_line = s.irq_line;
+
+	fx_addr1_mode = s.fx_addr1_mode;
+	fx_x_pixel_increment = s.fx_x_pixel_increment;
+	fx_y_pixel_increment = s.fx_y_pixel_increment;
+	fx_x_pixel_position = s.fx_x_pixel_position;
+	fx_y_pixel_position = s.fx_y_pixel_position;
+	fx_poly_fill_length = s.fx_poly_fill_length;
+	fx_affine_tile_base = s.fx_affine_tile_base;
+	fx_affine_map_base = s.fx_affine_map_base;
+	fx_affine_map_size = s.fx_affine_map_size;
+	fx_4bit_mode = s.fx_4bit_mode; fx_16bit_hop = s.fx_16bit_hop;
+	fx_cache_byte_cycling = s.fx_cache_byte_cycling; fx_cache_fill = s.fx_cache_fill;
+	fx_cache_write = s.fx_cache_write; fx_trans_writes = s.fx_trans_writes;
+	fx_2bit_poly = s.fx_2bit_poly; fx_2bit_poking = s.fx_2bit_poking;
+	fx_cache_increment_mode = s.fx_cache_increment_mode;
+	fx_cache_nibble_index = s.fx_cache_nibble_index;
+	fx_cache_byte_index = s.fx_cache_byte_index;
+	fx_multiplier = s.fx_multiplier; fx_subtract = s.fx_subtract;
+	fx_affine_clip = s.fx_affine_clip; fx_16bit_hop_align = s.fx_16bit_hop_align;
+	fx_nibble_bit[0] = s.fx_nibble_bit[0]; fx_nibble_bit[1] = s.fx_nibble_bit[1];
+	fx_nibble_incr[0] = s.fx_nibble_incr[0]; fx_nibble_incr[1] = s.fx_nibble_incr[1];
+	memcpy(fx_cache, s.fx_cache, sizeof fx_cache);
+	fx_mult_accumulator = s.fx_mult_accumulator;
+
+	vga_scan_pos_x = s.vga_scan_pos_x; vga_scan_pos_y = s.vga_scan_pos_y;
+	ntsc_half_cnt = s.ntsc_half_cnt; ntsc_scan_pos_y = s.ntsc_scan_pos_y;
+	ntsc_y_counter = s.ntsc_y_counter; ntsc_y_counter_prev = s.ntsc_y_counter_prev;
+	ntsc_field = s.ntsc_field;
+
+	psg_noise_state = s.psg_noise_state;
+	pcm_fifo_wridx = s.pcm_fifo_wridx; pcm_fifo_rdidx = s.pcm_fifo_rdidx;
+	pcm_fifo_cnt = s.pcm_fifo_cnt;
+	pcm_ctrl = s.pcm_ctrl; pcm_rate = s.pcm_rate; pcm_rate_reg = s.pcm_rate_reg;
+	pcm_loop = s.pcm_loop; pcm_phase = s.pcm_phase;
+	pcm_cur_l = s.pcm_cur_l; pcm_cur_r = s.pcm_cur_r;
+	audio_clk = s.audio_clk;
+
+	spi_select = s.spi_select; spi_slow = s.spi_slow; spi_autotx = s.spi_autotx;
+	spi_tx = s.spi_tx; spi_rx = s.spi_rx; spi_miso_byte = s.spi_miso_byte;
+	spi_bitcnt = s.spi_bitcnt; spi_div = s.spi_div; spi_clk = s.spi_clk;
+	vera_clk_carry = s.vera_clk_carry; vera_clk_now = s.vera_clk_now;
+	vc_speed_carry = s.vc_speed_carry;
+
+	/* Rebuild all derived caches from the restored register/VRAM/sprite state. */
+	memcpy(prev_reg_composer[0], reg_composer, sizeof reg_composer);
+	memcpy(prev_reg_composer[1], reg_composer, sizeof reg_composer);
+	line_built_y = -1; comp_y = -1; line_built_wver = 0; comp_wver = 0;
+	line_built_en = 0; comp_src = 0; line_src = 0; layer_w[0] = layer_w[1] = 0;
+	vc_wver++; sprite_line_collisions = 0;
+	vc_line_reset_requested = true;
+	vc_auto_reset(); vc_auto_last = 0.0;
+	refresh_palette();
+	refresh_layer_properties(0);
+	refresh_layer_properties(1);
+	max_active_sprite = -1;
+	for (int i = 0; i < 128; i++) refresh_sprite_properties((uint16_t)i);
+	audio_ring_wr = 0; audio_ring_cnt = 0;   /* UI audio ring is reset by Load too */
+	if (active_vera) active_vera->irq_out = video_get_irq_out();
+	return 1;
 }

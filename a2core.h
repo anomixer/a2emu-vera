@@ -125,6 +125,8 @@ int  a2_set_aux(const char *s);             // aux memory 0|64K|512K|1M|4M|8M|RA
 extern int g_ram2e;                         // 1 = the aux card is a RAM2E II
 void a2_ram2e_nvm(const char *path);        // RAM2E settings file (NULL = not saved): loads it
 void a2_reset(void);                        // machine reset (IIe: switches + LC to ROM)
+void a2_vera_resync(void);                  // re-anchor VERA tick delta after snapshot load
+void a2_nsc_resync(void);                   // re-anchor No-Slot Clock tick baseline
 
 // frontend hooks (NULL = not provided)
 extern void (*a2_speaker_hook)(void);                           // $C030 toggle

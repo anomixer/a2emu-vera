@@ -129,6 +129,13 @@ void vc_psg_write(uint8_t reg, uint8_t val);
 /* Write the VERA state in x16emu -dump V layout (132,878 B); 1 = ok. */
 int vc_dump_state(const char *path);
 
+/* Web Save/Load extension: append/restore VERA video, FX, raster, PSG/PCM,
+ * SPI and blitter timing state after the R6S1 base snapshot in `path`.
+ * vc_save_snapshot() appends; vc_load_snapshot_from() reads at `offset`
+ * (returns 1 restored, 0 no extension/tail, -1 corrupt/IO error). */
+int vc_save_snapshot(const char *path);
+int vc_load_snapshot_from(const char *path, long offset);
+
 /* Take up to max_samples interleaved stereo int16 frames of PSG + PCM (48,828 Hz)
  * that VERA time has produced; returns how many.  vc_tick makes them. */
 int vc_audio_take(int16_t *buf, int max_samples);
