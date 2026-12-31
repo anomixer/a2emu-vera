@@ -674,17 +674,25 @@ int insertHardDisk(char *filename) {
 	return 1;
 }
 
-/* poke/peek that respect the main-RAM / language-card map (ProDOS may read a
- * block straight into the LC); $C0xx I/O is skipped. */
+/* poke/peek that respect the IIe RAM banking (aux RAMWRT/RAMRD, 80STORE)
+ * and language-card map (ProDOS may read a block straight into aux HGR/LC);
+ * $C0xx I/O is skipped. */
 static void hd_poke(uint16_t a, uint8_t v) {
-	if (a < RAMSIZE) { ram[a] = v; fetchMem[a] = v; JIT_PAGE_CHECK(a); }
-	else if (a >= ROMSTART) {
+	if (a < RAMSIZE) {
+		if (g_iie && g_memslow) {
+			uint8_t *w = iie_bank(a, 1);
+			*w = v;
+			if (w == iie_bank(a, 0)) { fetchMem[a] = v; JIT_PAGE_CHECK(a); }
+		} else {
+			ram[a] = v; fetchMem[a] = v; JIT_PAGE_CHECK(a);
+		}
+	} else if (a >= ROMSTART) {
 		if (LCBK2 && a < 0xE000) bk2[a - BK2START] = v; else lgc[a - LGCSTART] = v;
 		if (LCRD) fetchMem[a] = v;                     /* hd_poke writes the LCRD-visible bank */
 	}
 }
 static uint8_t hd_peek(uint16_t a) {
-	if (a < RAMSIZE) return ram[a];
+	if (a < RAMSIZE) return (g_iie && g_memslow) ? *iie_bank(a, 0) : ram[a];
 	if (a >= ROMSTART) { if (LCBK2 && a < 0xE000) return bk2[a - BK2START]; return lgc[a - LGCSTART]; }
 	return 0;
 }
@@ -1606,6 +1614,13 @@ uint8_t readMemSlow(uint16_t address) {
 static uint8_t readMemSlow_impl(uint16_t address) {
 	if (address < RAMSIZE)
 		return g_memslow ? *iie_bank(address, 0) : ram[address];                    // RAM (IIe banks)
+
+	/* INTCXROM maps the IIe internal ROM over the slot-card ROM area.  This
+	 * must win over card slot-page handlers (Mockingboard slot 4, AppleMouse
+	 * slot 5, ...); the ROM IRQ epilogue reads its switch-restore table at
+	 * $C4C1 while INTCXROM is on. */
+	if (g_iie && INTCXROM && address >= 0xC100 && address < 0xC800)
+		return nsc_access(address, iiecx[address - 0xC000]);
 
 	if (g_vera_enabled && (address & 0xFFE0) == g_vera_base) {
 		speedlog_note(1, g_cyareg, ticks);                                           // : speed at this access
