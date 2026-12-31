@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include "puce6502.h"
 #include "veracore.h"
+#include "vidhd.h"
+#include "softcard.h"
 
 // memory layout
 #define RAMSIZE  0xC000

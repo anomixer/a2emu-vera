@@ -41,6 +41,8 @@
 #include "mousecard.h"                    /* the AppleMouse II card (--mouse) */
 #include "mockingboard.h"                   /* Mockingboard / dual Mockingboard */
 #include "ssc.h"                            /* Apple Super Serial Card (printer) */
+#include "vidhd.h"                          /* Blue Shift VidHD (SHR video, slot 3) */
+#include "softcard.h"                       /* Microsoft Z-80 SoftCard (slot 2 or 4) */
 #include "rbla2/a2_slinky.h"                 /* VERA Module RBL-A2: copies of its firmware */
 #include "rbla2/prodos_format.h"
 #include "rbla2/slinky_rom.h"
@@ -125,13 +127,20 @@ void cpu_vera_step(void) {
 	unsigned int start = ticks;
 	if (nsc_state == 1) nsc_update();            /* the No-Slot Clock keeps the time */
 	do {
-		puce6502Exec(1);
-		if (vera_sync() && g_vera_irq) puce6502IRQ();
-		if (g_mouse_slot) { mouse_tick(ticks); if (mouse_irq()) puce6502IRQ(); }   /* the AppleMouse card's /IRQ */
+		bool z80 = softcard_z80_active() != 0;
+		if (z80) {
+			int cyc = softcard_z80_step();
+			if (cyc < 1) cyc = 1;
+			ticks += (unsigned int)((cyc + 1) / 2);  /* Z80 ~2x 6502 clock */
+		} else {
+			puce6502Exec(1);
+		}
+		if (vera_sync() && g_vera_irq && !z80) puce6502IRQ();
+		if (g_mouse_slot) { mouse_tick(ticks); if (!z80 && mouse_irq()) puce6502IRQ(); }   /* the AppleMouse card's /IRQ */
 		mockingboard_tick(ticks);
-		if (mockingboard_irq()) puce6502IRQ();
+		if (!z80 && mockingboard_irq()) puce6502IRQ();
 		ssc_tick(ticks);
-		if (ssc_irq()) puce6502IRQ();
+		if (!z80 && ssc_irq()) puce6502IRQ();
 	} while (!cvs_step1 && ticks - start < 32);
 }
 
@@ -194,6 +203,11 @@ void vera_bus_init(void)
           fprintf(stderr, "a2emu: bad A2_MOCKINGBOARD slots %s (use 1-7, e.g. 4 or 4,5)\n", e); }
     { const char *e = getenv("A2_YM");                                           // E14: the A2VERA's YM2151,
       ym_init(e ? atoi(e) : a2_ym_default()); }
+    { const char *e = getenv("A2_VIDHD");                                       // slot-3 VidHD card
+      if (e && *e && strcmp(e, "0") && !vidhd_init(3)) fprintf(stderr, "a2emu: bad A2_VIDHD=%s\n", e); }
+    { const char *e = getenv("A2_SOFTCARD");                                    // Z-80 SoftCard in slot 2 or 4
+      if (e && *e && strcmp(e, "0") && !softcard_init(atoi(e)))
+          fprintf(stderr, "a2emu: bad A2_SOFTCARD slot %s (use 2 or 4)\n", e); }
     if (g_vera.framebuffer == NULL) {
         g_vera.framebuffer = calloc((size_t)VC_SCREEN_W * VC_SCREEN_H, sizeof(uint32_t));
     }
@@ -445,6 +459,9 @@ void fetchSyncCx(void) {                        /* $C000-$CFFF: slot / internal 
 	if (rbl_on()) memcpy(fetchMem + g_vera_base, slinky_rom, 256);       /* RBL-A2 (the Disk II / hard disk win) */
 	if (g_mouse_slot) memcpy(fetchMem + 0xC000 + g_mouse_slot * 0x100, g_mouse_rom, 256);   /* AppleMouse II */
 	if (g_ssc_slot) memcpy(fetchMem + 0xC000 + g_ssc_slot * 0x100, g_ssc_slot_rom, 256);    /* Super Serial Card */
+	if (g_vidhd_enabled && !INTCXROM && (!g_iie || SLOTC3ROM)) {
+		for (unsigned i = 0; i < 256; i++) fetchMem[0xC300 + i] = vidhd_rom_byte(i);
+	}
 	if (g_diskii_enabled) memcpy(fetchMem + SL6START, sl6, SL6SIZE);
 	if (g_hd_present) memcpy(fetchMem + SL7START, sl7, sizeof sl7);
 	if (g_iie) {
@@ -610,6 +627,7 @@ static const char *slot_owner(int s, int for_mouse) {
 	if (mockingboard_has_slot(s)) return "the Mockingboard";
 	if (s == g_ssc_slot) return "the Super Serial Card";
 	if (s == g_dbg_slot) return "the debug card";
+	if (s == g_vidhd_slot && g_vidhd_enabled) return "the VidHD card";
 	if (s == 3 && g_iie && for_mouse) return "the 80-column firmware of the IIe";
 	return NULL;
 }
@@ -1603,6 +1621,14 @@ static uint8_t readMemSlow_impl(uint16_t address) {
 	    (!g_iie || !INTCXROM)) {
 		return ssc_read_expansion(address);                                            // SSC firmware 2 KB image at $C800
 	}
+	if (g_vidhd_enabled) {                                                             // VidHD slot 3
+		if (!INTCXROM && SLOTC3ROM && address >= 0xC300 && address < 0xC400)
+			return vidhd_rom_byte(address & 0xFF);                                     // slot ROM signature
+		if (address >= 0xC0B0 && address <= 0xC0BF)
+			return vidhd_rom_byte(address & 0x0F);                                     // /DEVICE SELECT signature
+		if (address == 0xC029)
+			return vidhd_read_reg(address);                                            // NEWVIDEO readback
+	}
 
 	if (g_iie && address >= 0xC100 && address < 0xD000 &&                        // IIe internal ROM
 	    (address >= 0xC800 || INTCXROM || ((address & 0xFF00) == 0xC300 && !SLOTC3ROM)))
@@ -1643,6 +1669,12 @@ static uint8_t readMemSlow_impl(uint16_t address) {
 
 void writeMemSlow(uint16_t address, uint8_t value) {
 	cxxx_note('W', address, value);
+	if (g_vidhd_enabled && vidhd_write_reg(address, value)) return;
+	if (g_softcard_slot && !softcard_z80_active() &&
+	    (address & 0xFF00) == (uint16_t)(0xC000 + g_softcard_slot * 0x100)) {
+		softcard_activate_z80();                                              // Z80 SoftCard slot ROM write
+		return;
+	}
 	if (address < RAMSIZE) {
 		if (g_memslow) {                                                            // IIe banks
 			uint8_t *w = iie_bank(address, 1);
@@ -1713,6 +1745,8 @@ void a2_reset(void) {
 		iie_update_memslow();
 	}
 	if (g_vera_card == VERA_CARD_RBL) slinky_reset(&g_rbl);       /* RBL-A2: registers cleared, ROM at $Cn00 */
+	vidhd_reset();                                                 /* VidHD: NEWVIDEO off, SHR display off */
+	if (g_softcard_slot) softcard_reset();                         /* Z-80 SoftCard: back to 6502 */
 	if (g_mouse_slot) mouse_reset();                              /* AppleMouse II: mouse off, no interrupt */
 	mockingboard_reset(ticks);                                    /* 6522s/AYs cleared, timers dormant */
 	ssc_reset();                                                  /* 6551 reset, expansion ROM deselected */

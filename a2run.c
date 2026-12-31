@@ -62,6 +62,8 @@
  *     --mouse-rom FILE      the Apple Mouse card EPROM (2048 bytes, 342-0270); default: env A2_MOUSE_ROM,
  *                           else a 342-0270 file in the rom directory; without it the built-in firmware stub is used
  *     --mockingboard SLOTS  Mockingboard slot(s), e.g. 4 or 4,5 (up to two cards, each with 2x 6522 + 2x AY-3-8913)
+ *     --vidhd               Blue Shift VidHD in slot 3 (Super Hi-Res 320x200 / 640x200; needs aux memory)
+ *     --softcard SLOT       Microsoft Z-80 SoftCard in slot 2 or 4 (CP/M; Z80 CPU shares Apple II RAM)
  *     --ssc SLOT            Super Serial Card in SLOT (1-7, usually 1) as a printer; needs ssc.rom firmware
  *     --ssc-rom FILE        SSC firmware (2048 bytes, 341-0065-A); default: env A2_SSC_ROM or rom/ssc.rom
  *     --printer-out FILE    write captured SSC printer bytes to FILE (default: env A2_PRINTER_OUT)
@@ -247,7 +249,7 @@ int main(int argc, char **argv) {
 	const char *disk1 = NULL, *disk2 = NULL, *xmem_img = NULL, *xmem_dump = NULL;
 	const char *vera_card = NULL, *rbl_img = NULL, *rbl_dump = NULL, *vera_renderer = NULL;
 	const char *mouse_rom = NULL, *mockingboard = NULL, *ssc_rom = NULL, *printer_out = NULL;
-	int ssc_slot = -1;
+	int ssc_slot = -1, softcard_slot = 0, vidhd = 0;
 	int veraqd = 0;
 	const char *vera_fw = NULL;
 	const char *shot_exit = NULL, *keys = NULL, *loads[32]; int nloads = 0;
@@ -310,6 +312,11 @@ int main(int argc, char **argv) {
 		else if (!strcmp(a, "--mouse"))       mouse = atoi(ARG);
 		else if (!strcmp(a, "--mouse-rom"))   mouse_rom = ARG;
 		else if (!strcmp(a, "--mockingboard")) mockingboard = ARG;
+		else if (!strcmp(a, "--vidhd"))       vidhd = 1;
+		else if (!strcmp(a, "--softcard")) {
+			softcard_slot = atoi(ARG);
+			if (softcard_slot != 2 && softcard_slot != 4) { fprintf(stderr, "a2run: --softcard slot must be 2 or 4\n"); return 2; }
+		}
 		else if (!strcmp(a, "--ssc")) {
 			ssc_slot = atoi(ARG);
 			if (ssc_slot < 1 || ssc_slot > 7) { fprintf(stderr, "a2run: --ssc slot must be 1-7\n"); return 2; }
@@ -337,6 +344,8 @@ int main(int argc, char **argv) {
 	if (mouse_rom) setenv("A2_MOUSE_ROM", mouse_rom, 1);
 	if (mockingboard) setenv("A2_MOCKINGBOARD", mockingboard, 1);
 	if (ssc_slot > 0) { char sb[16]; snprintf(sb, sizeof sb, "%d", ssc_slot); setenv("A2_SSC", sb, 1); }
+	if (vidhd) setenv("A2_VIDHD", "1", 1);
+	if (softcard_slot) { char sb[16]; snprintf(sb, sizeof sb, "%d", softcard_slot); setenv("A2_SOFTCARD", sb, 1); }
 	if (ssc_rom) setenv("A2_SSC_ROM", ssc_rom, 1);
 	if (printer_out) setenv("A2_PRINTER_OUT", printer_out, 1);
 	mouse_set_rom_dir(romdir);
