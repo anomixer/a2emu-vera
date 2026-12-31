@@ -126,6 +126,10 @@ static void ay_reset(mb_sub_t *s) {
 
 static void sub_reset(mb_sub_t *s) {
 	memset(s, 0, sizeof *s);
+	/* AppleWin sets Timer 1's latch to $FFFF on reset: Mockingboard detection
+	 * routines read it back and fail when it is 0 (AppleWin 6522.cpp Reset). */
+	s->t1_ll = 0xFF;
+	s->t1_lh = 0xFF;
 	ay_synth_reset(s);
 	/* reset leaves all enables/flags clear and both timers stopped */
 }
