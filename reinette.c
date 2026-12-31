@@ -46,6 +46,7 @@
 #include "a2core.h"
 #include "mousecard.h"
 #include "mockingboard.h"
+#include "ssc.h"
 #include "ym2151.h"
 
 
@@ -235,6 +236,9 @@ static int parse_options(int argc, char *argv[]) {
 		{ "--snesmax",       "A2_SNESMAX",       1, "SNES MAX card slot" },
 		{ "--mouse",         "A2_MOUSE",         1, "AppleMouse II card slot 1-7 (a click in the VERA window captures the pointer, Alt+M gives it back)" },
 		{ "--mockingboard",  "A2_MOCKINGBOARD",  1, "Mockingboard slot(s): 4 or 4,5 (up to two cards, each with two AY-3-8913s)" },
+		{ "--ssc",           "A2_SSC",           1, "Super Serial Card slot 1-7 (printer capture; needs ssc.rom)" },
+		{ "--ssc-rom",       "A2_SSC_ROM",       1, "Super Serial Card firmware (2048 bytes, 341-0065-A; default: ssc.rom in rom/)" },
+		{ "--printer-out",   "A2_PRINTER_OUT",   1, "write captured SSC printer bytes to FILE (also A2_PRINTER_OUT)" },
 		{ "--mouse-rom",     "A2_MOUSE_ROM",     1, "Apple Mouse card EPROM (2048 bytes, 342-0270); default: a 342-0270 file in rom/, else the built-in firmware stub" },
 		{ "--warp",          "A2_WARP",          0, "start in warp" },
 		{ "--fps",           "A2_FPS",           0, "print the emulated clock and frame rate" },
@@ -440,7 +444,7 @@ int main(int argc, char *argv[]) {
 
 	SDL_Surface *tmpSurface;
 	workDir[workDirSize] = 0;
-	{ char rd[1100]; snprintf(rd, sizeof rd, "%.*srom", workDirSize, workDir); mouse_set_rom_dir(rd); }
+	{ char rd[1100]; snprintf(rd, sizeof rd, "%.*srom", workDirSize, workDir); mouse_set_rom_dir(rd); ssc_set_rom_dir(rd); }
 	tmpSurface = SDL_LoadBMP(strncat(workDir, "assets/font-normal.bmp", 23));     // load the normal font
 	SDL_Texture *normCharTexture = SDL_CreateTextureFromSurface(rdr, tmpSurface);
 	SDL_FreeSurface(tmpSurface);

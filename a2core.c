@@ -40,6 +40,7 @@
 #include "a2core.h"
 #include "mousecard.h"                    /* the AppleMouse II card (--mouse) */
 #include "mockingboard.h"                   /* Mockingboard / dual Mockingboard */
+#include "ssc.h"                            /* Apple Super Serial Card (printer) */
 #include "rbla2/a2_slinky.h"                 /* VERA Module RBL-A2: copies of its firmware */
 #include "rbla2/prodos_format.h"
 #include "rbla2/slinky_rom.h"
@@ -129,6 +130,8 @@ void cpu_vera_step(void) {
 		if (g_mouse_slot) { mouse_tick(ticks); if (mouse_irq()) puce6502IRQ(); }   /* the AppleMouse card's /IRQ */
 		mockingboard_tick(ticks);
 		if (mockingboard_irq()) puce6502IRQ();
+		ssc_tick(ticks);
+		if (ssc_irq()) puce6502IRQ();
 	} while (!cvs_step1 && ticks - start < 32);
 }
 
@@ -158,6 +161,8 @@ void vera_bus_init(void)
         g_snesmax_p2 = s2 ? (uint16_t)strtoul(s2, NULL, 16) : 0xFFFF;
         const char *ms = getenv("A2_MOUSE");              /* the AppleMouse II card: slot 1-7 (here, not in a constructor: a2emu's options set the variables in main) */
         if (ms && atoi(ms) && !mouse_init(atoi(ms))) fprintf(stderr, "a2emu: bad A2_MOUSE slot %s\n", ms);
+        const char *ss = getenv("A2_SSC");                   /* Super Serial Card slot 1-7 (printer) */
+        if (ss && atoi(ss) && !ssc_init(atoi(ss))) fprintf(stderr, "a2emu: bad A2_SSC slot %s\n", ss);
         const char *sl = getenv("A2_SPEEDLOG");
         if (sl) g_speedlog = fopen(sl, "wb"); }
       e = getenv("A2_GS_MHZ");
@@ -439,13 +444,17 @@ void fetchSyncCx(void) {                        /* $C000-$CFFF: slot / internal 
 	memset(fetchMem + 0xC000, 0xFF, 0x1000);
 	if (rbl_on()) memcpy(fetchMem + g_vera_base, slinky_rom, 256);       /* RBL-A2 (the Disk II / hard disk win) */
 	if (g_mouse_slot) memcpy(fetchMem + 0xC000 + g_mouse_slot * 0x100, g_mouse_rom, 256);   /* AppleMouse II */
-	memcpy(fetchMem + SL6START, sl6, SL6SIZE);
+	if (g_ssc_slot) memcpy(fetchMem + 0xC000 + g_ssc_slot * 0x100, g_ssc_slot_rom, 256);    /* Super Serial Card */
+	if (g_diskii_enabled) memcpy(fetchMem + SL6START, sl6, SL6SIZE);
 	if (g_hd_present) memcpy(fetchMem + SL7START, sl7, sizeof sl7);
 	if (g_iie) {
 		if (INTCXROM) memcpy(fetchMem + 0xC100, iiecx + 0x100, 0x700);
 		else if (!SLOTC3ROM) memcpy(fetchMem + 0xC300, iiecx + 0x300, 0x100);
-		memcpy(fetchMem + 0xC800, iiecx + 0x800, 0x800);
 	}
+	{ const uint8_t *exp = (g_ssc_slot && ssc_expansion_active() &&
+		(!g_iie || !INTCXROM)) ? ssc_expansion_code() : NULL;
+	  if (exp) memcpy(fetchMem + 0xC800, exp, 0x800);
+	  else if (g_iie) memcpy(fetchMem + 0xC800, iiecx + 0x800, 0x800); }
 }
 void fetchSyncAll(void) {
 	JIT_INVALIDATE();                            /* whole guest map replaced */
@@ -513,6 +522,7 @@ static void playSound() { if (a2_speaker_hook) a2_speaker_hook(); }
 //====================================================================== DISK ][
 
 int curDrv = 0;
+int g_diskii_enabled = 1;
 int g_disk_dbg = 0;                                                                 // Current Drive - only one can be enabled at a time
 
 struct drive disk[2] = { 0 };                                                  // two disk ][ drive units (struct in a2core.h)
@@ -575,6 +585,9 @@ void vera_slot_check(void) {
 	if (mockingboard_has_slot((int)((g_vera_base >> 8) & 7)))
 		fprintf(stderr, "a2emu: warning: a Mockingboard shares the VERA slot %d; VERA accesses win there\n",
 		        (int)((g_vera_base >> 8) & 7));
+	if (g_ssc_slot && (int)((g_vera_base >> 8) & 7) == g_ssc_slot)
+		fprintf(stderr, "a2emu: warning: the Super Serial Card shares the VERA slot %d; VERA accesses win there\n",
+		        g_ssc_slot);
 }
 
 /* main RAM as the cards' firmware sees it: the screen holes are in the main bank, which the IIe's RAMRD / RAMWRT / 80STORE do
@@ -595,6 +608,7 @@ static const char *slot_owner(int s, int for_mouse) {
 	if (s == g_xmem_slot) return "the RAM card (--xmem)";
 	if (s == g_snesmax_slot) return "the SNES MAX card";
 	if (mockingboard_has_slot(s)) return "the Mockingboard";
+	if (s == g_ssc_slot) return "the Super Serial Card";
 	if (s == g_dbg_slot) return "the debug card";
 	if (s == 3 && g_iie && for_mouse) return "the 80-column firmware of the IIe";
 	return NULL;
@@ -1205,6 +1219,9 @@ uint8_t softSwitches(uint16_t address, uint8_t value, bool WRT) {
 			return (uint8_t)(((sm_sr1 & 0x8000) ? 0x80 : 0) | ((sm_sr2 & 0x8000) ? 0x40 : 0));
 		}
 	}
+	if (!g_diskii_enabled && (address & 0xFFF0) == 0xC0E0) return 0xFF;       // no Disk II card in slot 6
+	if (g_ssc_slot && (address & 0xFFF0) == (uint16_t)(0xC080 + g_ssc_slot * 16))
+		return ssc_io(address, value, WRT);                                       // Super Serial Card 6551
 	if (g_mouse_slot && (address & 0xFFF0) == 0xC080 + g_mouse_slot * 16)
 		return mouse_io(address, value, WRT);                                     // AppleMouse II
 	if (rbl_on() && (address & 0xFFF0) == 0xC080 + ((g_vera_base >> 4) & 0x70))
@@ -1582,6 +1599,10 @@ static uint8_t readMemSlow_impl(uint16_t address) {
 		return ym_read(address & 1);                                                 // A2VERA YM2151 at /DEVICE SELECT ($C0n0/$C0n1, E14)
 	if (mockingboard_addr_owned(address))
 		return mockingboard_read_address(address);                                    // Mockingboard 6522/AY registers
+	if (g_ssc_slot && ssc_expansion_active() && address >= 0xC800 && address < 0xD000 &&
+	    (!g_iie || !INTCXROM)) {
+		return ssc_read_expansion(address);                                            // SSC firmware 2 KB image at $C800
+	}
 
 	if (g_iie && address >= 0xC100 && address < 0xD000 &&                        // IIe internal ROM
 	    (address >= 0xC800 || INTCXROM || ((address & 0xFF00) == 0xC300 && !SLOTC3ROM)))
@@ -1598,10 +1619,14 @@ static uint8_t readMemSlow_impl(uint16_t address) {
 	}
 
 	if ((address & 0xFF00) == SL6START)
-		return sl6[address - SL6START];                                             // disk][ or hard-disk card
+		return g_diskii_enabled ? sl6[address - SL6START] : 0xFF;                   // disk][ card (optional)
 
 	if (g_mouse_slot && (address & 0xFF00) == 0xC000 + g_mouse_slot * 0x100)
 		return g_mouse_rom[address & 0xFF];                                         // AppleMouse II slot ROM
+	if (g_ssc_slot && (address & 0xFF00) == (uint16_t)(0xC000 + g_ssc_slot * 0x100)) {
+		ssc_note_access(address);
+		return g_ssc_slot_rom[address & 0xFF];                                      // Super Serial Card slot ROM
+	}
 
 	if (g_hd_present && (address & 0xFF00) == SL7START)
 		return sl7[address - SL7START];                                             // slot-7 block device firmware
@@ -1642,6 +1667,11 @@ void writeMemSlow(uint16_t address, uint8_t value) {
 	}
 	if (mockingboard_addr_owned(address)) {
 		mockingboard_write_address(address, value);
+		return;
+	}
+	if (g_ssc_slot && ((address >= 0xC800 && address < 0xD000) ||
+	    (address & 0xFF00) == (uint16_t)(0xC000 + g_ssc_slot * 0x100))) {
+		ssc_note_access(address);                                                 // expansion select/reset; ROM writes ignored
 		return;
 	}
 	if (g_iie && INTCXROM && address >= 0xC100 && address < 0xC800) return;      // slot I/O-select inhibited
@@ -1685,6 +1715,7 @@ void a2_reset(void) {
 	if (g_vera_card == VERA_CARD_RBL) slinky_reset(&g_rbl);       /* RBL-A2: registers cleared, ROM at $Cn00 */
 	if (g_mouse_slot) mouse_reset();                              /* AppleMouse II: mouse off, no interrupt */
 	mockingboard_reset(ticks);                                    /* 6522s/AYs cleared, timers dormant */
+	ssc_reset();                                                  /* 6551 reset, expansion ROM deselected */
 	fetchSyncAll();
 	puce6502RST();
 }
